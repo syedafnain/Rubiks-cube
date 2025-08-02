@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rubik's Cube Solver</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { background: linear-gradient(to bottom right, #1e3a8a, #6b7280); }
+        button { transition: transform 0.2s, background-color 0.2s; }
+        button:hover { transform: scale(1.1); background-color: #7e22ce; }
+        #cube-container canvas { border: 2px solid #ffffff; border-radius: 8px; box-shadow: 0 4px 8px rgba(0, 0, 0, 0.3); }
+        #move-history-container { transition: max-height 0.3s, opacity 0.3s; max-height: 0; opacity: 0; overflow: hidden; }
+        #move-history-container.open { max-height: 300px; opacity: 1; }
+        #move-history li { animation: fadeIn 0.5s; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen text-white">
+    <h1 class="text-4xl font-extrabold mb-6">Rubik's Cube Solver</h1>
+    <div id="cube-container" class="mb-6"></div>
+    <div class="flex flex-wrap gap-2 mb-6">
+        <button onclick="applyMove('U')" class="bg-blue-600 text-white px-4 py-2 rounded-lg shadow">U</button>
+        <button onclick="applyMove('U\'')" class="bg-blue-600 text-white px-4 py-2 rounded-lg shadow">U'</button>
+        <button onclick="applyMove('D')" class="bg-yellow-600 text-white px-4 py-2 rounded-lg shadow">D</button>
+        <button onclick="applyMove('D\'')" class="bg-yellow-600 text-white px-4 py-2 rounded-lg shadow">D'</button>
+        <button onclick="applyMove('F')" class="bg-green-600 text-white px-4 py-2 rounded-lg shadow">F</button>
+        <button onclick="applyMove('F\'')" class="bg-green-600 text-white px-4 py-2 rounded-lg shadow">F'</button>
+        <button onclick="applyMove('B')" class="bg-blue-600 text-white px-4 py-2 rounded-lg shadow">B</button>
+        <button onclick="applyMove('B\'')" class="bg-blue-600 text-white px-4 py-2 rounded-lg shadow">B'</button>
+        <button onclick="applyMove('L')" class="bg-orange-600 text-white px-4 py-2 rounded-lg shadow">L</button>
+        <button onclick="applyMove('L\'')" class="bg-orange-600 text-white px-4 py-2 rounded-lg shadow">L'</button>
+        <button onclick="applyMove('R')" class="bg-red-600 text-white px-4 py-2 rounded-lg shadow">R</button>
+        <button onclick="applyMove('R\'')" class="bg-red-600 text-white px-4 py-2 rounded-lg shadow">R'</button>
+        <button onclick="undoMove()" class="bg-gray-600 text-white px-4 py-2 rounded-lg shadow">Undo</button>
+        <button onclick="scrambleCube()" class="bg-purple-600 text-white px-4 py-2 rounded-lg shadow">Scramble</button>
+    </div>
+    <div class="w-96 bg-gray-800 p-4 rounded-lg shadow-lg">
+        <button id="toggle-history" class="bg-indigo-600 text-white px-4 py-2 rounded-lg mb-2">Show Move History</button>
+        <div id="move-history-container">
+            <h2 class="text-2xl font-semibold mb-2">Move History</h2>
+            <ul id="move-history" class="list-disc pl-5"></ul>
+        </div>
+    </div>
+
+    <script>
+        
+        let cubeState = {
+            U: Array(3).fill().map(() => Array(3).fill('W')),
+            D: Array(3).fill().map(() => Array(3).fill('Y')),
+            F: Array(3).fill().map(() => Array(3).fill('G')),
+            B: Array(3).fill().map(() => Array(3).fill('B')),
+            L: Array(3).fill().map(() => Array(3).fill('O')),
+            R: Array(3).fill().map(() => Array(3).fill('R'))
+        };
+        let moveHistory = [];
+        let isAnimating = false;
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, 400 / 400, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(400, 400);
+        document.getElementById('cube-container').appendChild(renderer.domElement);
+        camera.position.set(3, 3, 3);
+        camera.lookAt(0, 0, 0);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.1;
+        controls.enableZoom = true;
+        controls.minDistance = 2;
+        controls.maxDistance = 10;
+
+        const ambientLight = new THREE.AmbientLight(0x404040, 0.5);
+        scene.add(ambientLight);
+        const pointLight = new THREE.PointLight(0xffffff, 1.5, 100);
+        pointLight.position.set(5, 5, 5);
+        scene.add(pointLight);
+
+        const cubelets = [];
+        const colors = { W: 0xffffff, Y: 0xffff00, G: 0x00ff00, B: 0x0000ff, O: 0xffa500, R: 0xff0000 };
+        for (let x = -1; x <= 1; x++) {
+            for (let y = -1; y <= 1; y++) {
+                for (let z = -1; z <= 1; z++) {
+                    if (x === 0 && y === 0 && z === 0) continue;
+                    const geometry = new THREE.BoxGeometry(0.95, 0.95, 0.95, 4, 4, 4);
+                    const materials = [
+                        new THREE.MeshPhongMaterial({ color: x === 1 ? colors[cubeState.R[y + 1][z + 1]] : 0x000000, shininess: 50 }),
+                        new THREE.MeshPhongMaterial({ color: x === -1 ? colors[cubeState.L[y + 1][z + 1]] : 0x000000, shininess: 50 }),
+                        new THREE.MeshPhongMaterial({ color: y === 1 ? colors[cubeState.U[z + 1][x + 1]] : 0x000000, shininess: 50 }),
+                        new THREE.MeshPhongMaterial({ color: y === -1 ? colors[cubeState.D[z + 1][x + 1]] : 0x000000, shininess: 50 }),
+                        new THREE.MeshPhongMaterial({ color: z === 1 ? colors[cubeState.F[y + 1][x + 1]] : 0x000000, shininess: 50 }),
+                        new THREE.MeshPhongMaterial({ color: z === -1 ? colors[cubeState.B[y + 1][x + 1]] : 0x000000, shininess: 50 })
+                    ];
+                    const cubelet = new THREE.Mesh(geometry, materials);
+                    cubelet.position.set(x, y, z);
+                    scene.add(cubelet);
+                    cubelets.push(cubelet);
+                }
+            }
+        }
+
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        document.getElementById('cube-container').addEventListener('click', onCubeClick);
+        function onCubeClick(event) {
+            if (isAnimating) return;
+            const rect = renderer.domElement.getBoundingClientRect();
+            mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+            mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(cubelets);
+            if (intersects.length > 0) {
+                const cubelet = intersects[0].object;
+                const normal = intersects[0].face.normal;
+                const position = cubelet.position;
+                let move;
+                if (normal.x > 0.5 && position.x === 1) move = 'R';
+                else if (normal.x < -0.5 && position.x === -1) move = 'L';
+                else if (normal.y > 0.5 && position.y === 1) move = 'U';
+                else if (normal.y < -0.5 && position.y === -1) move = 'D';
+                else if (normal.z > 0.5 && position.z === 1) move = 'F';
+                else if (normal.z < -0.5 && position.z === -1) move = 'B';
+                if (move && event.shiftKey) move += '\'';
+                if (move) applyMove(move);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        function rotateFace(face, clockwise = true) {
+            const temp = Array(3).fill().map(() => Array(3).fill());
+            for (let i = 0; i < 3; i++) {
+                for (let j = 0; j < 3; j++) {
+                    temp[i][j] = cubeState[face][clockwise ? 2 - j : j][clockwise ? i : 2 - i];
+                }
+            }
+            cubeState[face] = temp;
+        }
+
+        function animateMove(face, direction, callback) {
+            if (isAnimating) return;
+            isAnimating = true;
+            const axisMap = { U: 'y', D: 'y', F: 'z', B: 'z', L: 'x', R: 'x' };
+            const angle = direction === 'clockwise' ? -Math.PI / 2 : Math.PI / 2;
+            const affectedCubelets = cubelets.filter(cubelet => {
+                if (face === 'U') return cubelet.position.y === 1;
+                if (face === 'D') return cubelet.position.y === -1;
+                if (face === 'F') return cubelet.position.z === 1;
+                if (face === 'B') return cubelet.position.z === -1;
+                if (face === 'L') return cubelet.position.x === -1;
+                if (face === 'R') return cubelet.position.x === 1;
+            });
+            let t = 0;
+            const duration = 450;
+            const animateStep = () => {
+                t += 16;
+                const fraction = t / duration;
+                const currentAngle = angle * fraction;
+                affectedCubelets.forEach(cubelet => {
+                    cubelet.rotation[axisMap[face]] = currentAngle;
+                });
+                if (t < duration) {
+                    requestAnimationFrame(animateStep);
+                } else {
+                    affectedCubelets.forEach(cubelet => {
+                        cubelet.rotation[axisMap[face]] = 0;
+                        cubelet.position.applyAxisAngle(new THREE.Vector3(
+                            axisMap[face] === 'x' ? 1 : 0,
+                            axisMap[face] === 'y' ? 1 : 0,
+                            axisMap[face] === 'z' ? 1 : 0
+                        ), angle);
+                        cubelet.position.round();
+                    });
+                    updateCubeVisual();
+                    isAnimating = false;
+                    if (callback) callback();
+                }
+            };
+            animateStep();
+        }
+
+        function applyMove(move) {
+            if (isAnimating) return;
+            const face = move[0];
+            const isPrime = move.endsWith('\'');
+            const direction = isPrime ? 'counterclockwise' : 'clockwise';
+            animateMove(face, direction, () => {
+                rotateFace(face, !isPrime); 
+                if (move === 'U' || move === 'U\'') {
+                    const temp = cubeState.F[0].slice();
+                    cubeState.F[0] = cubeState.R[0].slice();
+                    cubeState.R[0] = cubeState.B[0].slice();
+                    cubeState.B[0] = cubeState.L[0].slice();
+                    cubeState.L[0] = temp;
+                } else if (move === 'D' || move === 'D\'') {
+                    const temp = cubeState.F[2].slice();
+                    cubeState.F[2] = cubeState.L[2].slice();
+                    cubeState.L[2] = cubeState.B[2].slice();
+                    cubeState.B[2] = cubeState.R[2].slice();
+                    cubeState.R[2] = temp;
+                } else if (move === 'F' || move === 'F\'') {
+                    const temp = [cubeState.U[2][0], cubeState.U[2][1], cubeState.U[2][2]];
+                    cubeState.U[2][0] = cubeState.L[2][2]; cubeState.U[2][1] = cubeState.L[1][2]; cubeState.U[2][2] = cubeState.L[0][2];
+                    cubeState.L[2][2] = cubeState.D[0][0]; cubeState.L[1][2] = cubeState.D[0][1]; cubeState.L[0][2] = cubeState.D[0][2];
+                    cubeState.D[0][0] = cubeState.R[2][0]; cubeState.D[0][1] = cubeState.R[1][0]; cubeState.D[0][2] = cubeState.R[0][0];
+                    cubeState.R[2][0] = temp[0]; cubeState.R[1][0] = temp[1]; cubeState.R[0][0] = temp[2];
+                } else if (move === 'B' || move === 'B\'') {
+                    const temp = [cubeState.U[0][0], cubeState.U[0][1], cubeState.U[0][2]];
+                    cubeState.U[0][0] = cubeState.R[0][2]; cubeState.U[0][1] = cubeState.R[1][2]; cubeState.U[0][2] = cubeState.R[2][2];
+                    cubeState.R[0][2] = cubeState.D[2][2]; cubeState.R[1][2] = cubeState.D[2][1]; cubeState.R[2][2] = cubeState.D[2][0];
+                    cubeState.D[2][2] = cubeState.L[0][0]; cubeState.D[2][1] = cubeState.L[1][0]; cubeState.D[2][0] = cubeState.L[2][0];
+                    cubeState.L[0][0] = temp[0]; cubeState.L[1][0] = temp[1]; cubeState.L[2][0] = temp[2];
+                } else if (move === 'L' || move === 'L\'') {
+                    const temp = [cubeState.U[0][0], cubeState.U[1][0], cubeState.U[2][0]];
+                    cubeState.U[0][0] = cubeState.F[0][0]; cubeState.U[1][0] = cubeState.F[1][0]; cubeState.U[2][0] = cubeState.F[2][0];
+                    cubeState.F[0][0] = cubeState.D[0][0]; cubeState.F[1][0] = cubeState.D[1][0]; cubeState.F[2][0] = cubeState.D[2][0];
+                    cubeState.D[0][0] = cubeState.B[2][2]; cubeState.D[1][0] = cubeState.B[1][2]; cubeState.D[2][0] = cubeState.B[0][2];
+                    cubeState.B[2][2] = temp[0]; cubeState.B[1][2] = temp[1]; cubeState.B[0][2] = temp[2];
+                } else if (move === 'R' || move === 'R\'') {
+                    const temp = [cubeState.U[0][2], cubeState.U[1][2], cubeState.U[2][2]];
+                    cubeState.U[0][2] = cubeState.B[2][0]; cubeState.U[1][2] = cubeState.B[1][0]; cubeState.U[2][2] = cubeState.B[0][0];
+                    cubeState.B[2][0] = cubeState.D[2][2]; cubeState.B[1][0] = cubeState.D[1][2]; cubeState.B[0][0] = cubeState.D[0][2];
+                    cubeState.D[2][2] = cubeState.F[2][2]; cubeState.D[1][2] = cubeState.F[1][2]; cubeState.D[0][2] = cubeState.F[0][2];
+                    cubeState.F[2][2] = temp[0]; cubeState.F[1][2] = temp[1]; cubeState.F[0][2] = temp[2];
+                }
+                moveHistory.push(move);
+                updateMoveHistory();
+            });
+        }
+
+        function undoMove() {
+            if (isAnimating || moveHistory.length === 0) return;
+            const lastMove = moveHistory.pop();
+            const reverseMove = lastMove.endsWith('\'') ? lastMove.slice(0, -1) : lastMove + '\'';
+            applyMove(reverseMove);
+            moveHistory.pop();
+            updateMoveHistory();
+        }
+
+        function updateMoveHistory() {
+            const historyList = document.getElementById('move-history');
+            historyList.innerHTML = '';
+            moveHistory.forEach(move => {
+                const li = document.createElement('li');
+                li.textContent = move;
+                historyList.appendChild(li);
+            });
+        }
+
+        document.getElementById('toggle-history').addEventListener('click', () => {
+            const container = document.getElementById('move-history-container');
+            container.classList.toggle('open');
+            document.getElementById('toggle-history').textContent = 
+                container.classList.contains('open') ? 'Hide Move History' : 'Show Move History';
+        });
+
+        function scrambleCube() {
+            if (isAnimating) return;
+            const moves = ['U', 'U\'', 'D', 'D\'', 'F', 'F\'', 'B', 'B\'', 'L', 'L\'', 'R', 'R\''];
+            let count = 0;
+            const totalMoves = 20;
+            moveHistory = [];
+            updateMoveHistory();
+            const scramble = () => {
+                if (count < totalMoves && !isAnimating) {
+                    const randomMove = moves[Math.floor(Math.random() * moves.length)];
+                    applyMove(randomMove);
+                    count++;
+                    setTimeout(scramble, 450);
+                }
+            };
+            scramble();
+        }
+
+        function updateCubeVisual() {
+            cubelets.forEach(cubelet => {
+                const [x, y, z] = [cubelet.position.x, cubelet.position.y, cubelet.position.z];
+                cubelet.material[0].color.set(x === 1 ? colors[cubeState.R[y + 1][z + 1]] : 0x000000); 
+                cubelet.material[1].color.set(x === -1 ? colors[cubeState.L[y + 1][z + 1]] : 0x000000); 
+                cubelet.material[2].color.set(y === 1 ? colors[cubeState.U[z + 1][x + 1]] : 0x000000); 
+                cubelet.material[3].color.set(y === -1 ? colors[cubeState.D[z + 1][x + 1]] : 0x000000); 
+                cubelet.material[4].color.set(z === 1 ? colors[cubeState.F[y + 1][x + 1]] : 0x000000); 
+                cubelet.material[5].color.set(z === -1 ? colors[cubeState.B[y + 1][x + 1]] : 0x000000); 
+            });
+        }
+    </script>
+</body>
+</html>
